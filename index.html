@@ -117,15 +117,25 @@ a.back:hover { text-decoration: underline; }
 
   <!-- Summary KPIs -->
   <div class="grid-kpi">
-    <div class="card" style="margin:0"><div class="kpi-label">Loaded Rows</div><div class="kpi-val" id="kCount">--</div><div class="kpi-sub" id="kTotal">Total in sheet: --</div></div>
+    <div class="card" style="margin:0">
+      <div class="kpi-label">Latest Baro &amp; Temp</div>
+      <div class="kpi-val"><span id="kLatestPsi">-- psi</span> <span style="font-size:.98rem;color:#fbbf24" id="kLatestTemp">-- &deg;F</span></div>
+      <div class="kpi-sub" id="kLatestSub">-- kPa &bull; -- inHg &bull; -- &deg;C</div>
+    </div>
+    <div class="card" style="margin:0">
+      <div class="kpi-label">Most Recent WiFi</div>
+      <div class="kpi-val" id="kLastWifi" style="font-size:1.2rem">--</div>
+      <div class="kpi-sub" id="kLastWifiSub">--</div>
+    </div>
     <div class="card" style="margin:0"><div class="kpi-label">Baro Avg / Range</div><div class="kpi-val" id="kBaroAvg">--</div><div class="kpi-sub" id="kBaroMinMax">--</div></div>
     <div class="card" style="margin:0"><div class="kpi-label">Output V Avg</div><div class="kpi-val" id="kOutAvg">--</div><div class="kpi-sub" id="kOutMinMax">--</div></div>
     <div class="card" style="margin:0"><div class="kpi-label">Air Pump Activations</div><div class="kpi-val" id="kPumpCnt">--</div><div class="kpi-sub">Valve 1: <span id="kV1Cnt">--</span> &bull; Valve 2: <span id="kV2Cnt">--</span></div></div>
+    <div class="card" style="margin:0"><div class="kpi-label">Loaded Rows</div><div class="kpi-val" id="kCount">--</div><div class="kpi-sub" id="kTotal">Total in sheet: --</div></div>
   </div>
 
   <!-- Charts -->
   <div class="card">
-    <h2>Barometric Pressure (kPa) &amp; Output Voltage (V) <span class="muted">Scroll wheel to zoom &bull; Drag to pan</span></h2>
+    <h2>Barometric Pressure (PSI) &amp; Output Voltage (V) <span class="muted">Scroll wheel to zoom &bull; Drag to pan</span></h2>
     <div class="chart-wrap"><canvas id="baroChart"></canvas></div>
   </div>
 
@@ -135,7 +145,7 @@ a.back:hover { text-decoration: underline; }
   </div>
 
   <div class="card">
-    <h2>Ambient Temperature (&deg;C) &amp; Applied Offset (V)</h2>
+    <h2>Ambient Temperature (&deg;F) &amp; Applied Offset (V)</h2>
     <div class="chart-wrap sm"><canvas id="tempChart"></canvas></div>
   </div>
 
@@ -149,8 +159,8 @@ a.back:hover { text-decoration: underline; }
       <table>
         <thead>
           <tr>
-            <th>#</th><th>Timestamp</th><th>Event</th><th>Baro (kPa)</th><th>Temp (&deg;C)</th>
-            <th>Base (V)</th><th>Offset (V)</th><th>Out (V)</th><th>Air Pump</th><th>Valve 1</th><th>Valve 2</th>
+            <th>#</th><th>Timestamp</th><th>Event</th><th>Baro (PSI)</th><th>Temp (&deg;F)</th>
+            <th>Base (V)</th><th>Offset (V)</th><th>Out (V)</th><th>Air Pump</th><th>Valve 1</th><th>Valve 2</th><th>WiFi</th>
           </tr>
         </thead>
         <tbody id="tableBody"></tbody>
@@ -163,7 +173,11 @@ a.back:hover { text-decoration: underline; }
 const API_URL = "https://script.google.com/macros/s/AKfycbwnqcwF_7Sf5Weo2C74U7XY8zXI-pyjv0GPMNUvlmhLaVgIrzsbmJDp8vaRPAHLG7K1cQ/exec";
 
 let allRows = [];
+let lastServerWifi = '';
 let rangeDays = 30;
+const KPA_TO_PSI = 0.145038;
+const KPA_TO_INHG = 0.2953;
+const C_TO_F = c => c * 9 / 5 + 32;
 let charts = [];
 let autoFallbackAllDone = false;
 let autoRefreshTimer = null;
@@ -241,6 +255,7 @@ async function loadData() {
 
     const total = Number(data.total || 0);
     allRows = Array.isArray(data.rows) ? data.rows : [];
+    lastServerWifi = String(data.lastWifi || '');
 
     // Auto-switch from default 30D to ALL once if sheet has older/unsynced-clock rows
     if (rangeDays > 0 && allRows.length === 0 && total > 0 && !autoFallbackAllDone) {
@@ -275,6 +290,11 @@ async function loadData() {
 }
 
 function updateKpis() {
+  const kLatestPsi = document.getElementById('kLatestPsi');
+  const kLatestTemp = document.getElementById('kLatestTemp');
+  const kLatestSub = document.getElementById('kLatestSub');
+  const kLastWifi = document.getElementById('kLastWifi');
+  const kLastWifiSub = document.getElementById('kLastWifiSub');
   const kBaroAvg = document.getElementById('kBaroAvg');
   const kBaroMinMax = document.getElementById('kBaroMinMax');
   const kOutAvg = document.getElementById('kOutAvg');
@@ -284,6 +304,11 @@ function updateKpis() {
   const kV2Cnt = document.getElementById('kV2Cnt');
 
   if (!allRows.length) {
+    kLatestPsi.textContent = '-- psi';
+    kLatestTemp.textContent = '-- °F';
+    kLatestSub.textContent = '-- kPa • -- inHg • -- °C';
+    kLastWifi.textContent = lastServerWifi || '--';
+    kLastWifiSub.textContent = 'No rows in selected range';
     kBaroAvg.textContent = '--';
     kBaroMinMax.textContent = '--';
     kOutAvg.textContent = '--';
@@ -296,15 +321,30 @@ function updateKpis() {
   let bMin = 1e9, bMax = -1e9, bSum = 0;
   let vMin = 1e9, vMax = -1e9, vSum = 0;
   let pumpOn = 0, v1On = 0, v2On = 0;
+  let recentWifi = lastServerWifi;
   allRows.forEach(r => {
     bMin = Math.min(bMin, r.raw_kpa); bMax = Math.max(bMax, r.raw_kpa); bSum += r.raw_kpa;
     vMin = Math.min(vMin, r.out_v); vMax = Math.max(vMax, r.out_v); vSum += r.out_v;
     if (r.event === 'AIR_PUMP_ON') pumpOn++;
     if (r.event === 'VALVE1_ON') v1On++;
     if (r.event === 'VALVE2_ON') v2On++;
+    if (r.wifi) recentWifi = String(r.wifi);
   });
-  kBaroAvg.textContent = (bSum / allRows.length).toFixed(2) + ' kPa';
-  kBaroMinMax.textContent = `Min ${bMin.toFixed(1)} • Max ${bMax.toFixed(1)} kPa`;
+  const latest = allRows[allRows.length - 1];
+  const latestDate = getRowDate(latest);
+  const latestPsi = latest.raw_kpa * KPA_TO_PSI;
+  const latestInHg = latest.raw_kpa * KPA_TO_INHG;
+  const latestF = C_TO_F(latest.temp_c);
+  kLatestPsi.textContent = latestPsi.toFixed(2) + ' psi';
+  kLatestTemp.textContent = latestF.toFixed(1) + ' °F';
+  kLatestSub.textContent = `${latest.raw_kpa.toFixed(1)} kPa • ${latestInHg.toFixed(2)} inHg • ${latest.temp_c.toFixed(1)} °C • ${fmtLabel(latestDate)}`;
+
+  kLastWifi.textContent = recentWifi || 'Synced via WiFi';
+  kLastWifiSub.textContent = `Last upload: ${latest.received_at ? fmtLabel(new Date(latest.received_at)) : fmtLabel(latestDate)}`;
+
+  const avgKpa = bSum / allRows.length;
+  kBaroAvg.textContent = (avgKpa * KPA_TO_PSI).toFixed(2) + ' psi';
+  kBaroMinMax.textContent = `Min ${(bMin * KPA_TO_PSI).toFixed(2)} • Max ${(bMax * KPA_TO_PSI).toFixed(2)} psi (${avgKpa.toFixed(1)} kPa avg)`;
   kOutAvg.textContent = (vSum / allRows.length).toFixed(3) + ' V';
   kOutMinMax.textContent = `Min ${vMin.toFixed(2)} • Max ${vMax.toFixed(2)} V`;
   kPumpCnt.textContent = pumpOn;
@@ -332,8 +372,8 @@ function renderCharts() {
       labels,
       datasets: [
         {
-          label: 'Raw Baro (kPa)',
-          data: allRows.map(r => r.raw_kpa),
+          label: 'Raw Baro (psi)',
+          data: allRows.map(r => Number((r.raw_kpa * KPA_TO_PSI).toFixed(3))),
           borderColor: '#3b82f6',
           backgroundColor: 'rgba(59,130,246,.12)',
           yAxisID: 'y',
@@ -357,7 +397,7 @@ function renderCharts() {
       interaction: { mode: 'index', intersect: false },
       scales: {
         x: { ticks: { color: '#8b9bb0', maxTicksLimit: 10 }, grid: { color: '#1f2937' } },
-        y: { type: 'linear', position: 'left', ticks: { color: '#93c5fd' }, title: { display: true, text: 'kPa', color: '#93c5fd' }, grid: { color: '#1f2937' } },
+        y: { type: 'linear', position: 'left', ticks: { color: '#93c5fd' }, title: { display: true, text: 'PSI', color: '#93c5fd' }, grid: { color: '#1f2937' } },
         y1: { type: 'linear', position: 'right', ticks: { color: '#86efac' }, title: { display: true, text: 'Volts', color: '#86efac' }, grid: { drawOnChartArea: false } }
       },
       plugins: { legend: { labels: { color: '#e6edf3' } }, zoom: commonZoom }
@@ -397,7 +437,7 @@ function renderCharts() {
     data: {
       labels,
       datasets: [
-        { label: 'Temp (°C)', data: allRows.map(r => r.temp_c), borderColor: '#f97316', yAxisID: 'y', pointRadius: 0, borderWidth: 1.8 },
+        { label: 'Temp (°F)', data: allRows.map(r => Number(C_TO_F(r.temp_c).toFixed(2))), borderColor: '#f97316', yAxisID: 'y', pointRadius: 0, borderWidth: 1.8 },
         { label: 'Offset (V)', data: allRows.map(r => r.offset_v), borderColor: '#a855f7', yAxisID: 'y1', stepped: true, pointRadius: 0, borderWidth: 1.6 }
       ]
     },
@@ -406,7 +446,7 @@ function renderCharts() {
       interaction: { mode: 'index', intersect: false },
       scales: {
         x: { ticks: { color: '#8b9bb0', maxTicksLimit: 10 }, grid: { color: '#1f2937' } },
-        y: { type: 'linear', position: 'left', ticks: { color: '#fdba74' }, title: { display: true, text: '°C', color: '#fdba74' }, grid: { color: '#1f2937' } },
+        y: { type: 'linear', position: 'left', ticks: { color: '#fdba74' }, title: { display: true, text: '°F', color: '#fdba74' }, grid: { color: '#1f2937' } },
         y1: { type: 'linear', position: 'right', ticks: { color: '#d8b4fe' }, title: { display: true, text: 'Offset V', color: '#d8b4fe' }, grid: { drawOnChartArea: false } }
       },
       plugins: { legend: { labels: { color: '#e6edf3' } }, zoom: commonZoom }
@@ -423,28 +463,33 @@ function renderTable() {
   const shown = allRows.filter(r => !q || String(r.event).toLowerCase().includes(q)).slice(-400).reverse();
   shown.forEach(r => {
     const cls = String(r.event).includes('_ON') ? 'tag-on' : (String(r.event).includes('_OFF') ? 'tag-off' : '');
+    const psi = r.raw_kpa * KPA_TO_PSI;
+    const tf = C_TO_F(r.temp_c);
     tb.innerHTML += `<tr>
       <td class="mono muted">${r.seq}</td>
       <td class="mono">${getRowDate(r).toLocaleString()}</td>
       <td><span class="tag ${cls}">${r.event}</span></td>
-      <td class="mono">${r.raw_kpa.toFixed(2)}</td>
-      <td class="mono">${r.temp_c.toFixed(1)}</td>
+      <td class="mono"><strong>${psi.toFixed(2)}</strong> <span class="muted">(${r.raw_kpa.toFixed(1)} kPa)</span></td>
+      <td class="mono">${tf.toFixed(1)} <span class="muted">(${r.temp_c.toFixed(1)} °C)</span></td>
       <td class="mono">${r.base_v.toFixed(3)}</td>
       <td class="mono">${r.offset_v >= 0 ? '+' : ''}${r.offset_v.toFixed(3)}</td>
       <td class="mono"><strong>${r.out_v.toFixed(3)}</strong></td>
       <td>${r.air_pump ? 'ON' : 'off'}</td>
       <td>${r.valve1 ? 'ON' : 'off'}</td>
       <td>${r.valve2 ? 'ON' : 'off'}</td>
+      <td class="mono muted">${r.wifi || '—'}</td>
     </tr>`;
   });
 }
 
 function exportCsv() {
   if (!allRows.length) return alert('No data loaded.');
-  const hdr = 'seq,timestamp,event,raw_kpa,temp_c,base_v,offset_v,out_v,air_pump,valve1,valve2,mask';
+  const hdr = 'seq,timestamp,event,raw_psi,raw_kpa,temp_f,temp_c,base_v,offset_v,out_v,air_pump,valve1,valve2,mask,wifi';
   const lines = allRows.map(r => [
-    r.seq, getRowDate(r).toISOString(), r.event, r.raw_kpa, r.temp_c,
-    r.base_v, r.offset_v, r.out_v, r.air_pump, r.valve1, r.valve2, r.mask
+    r.seq, getRowDate(r).toISOString(), r.event,
+    (r.raw_kpa * KPA_TO_PSI).toFixed(3), r.raw_kpa,
+    C_TO_F(r.temp_c).toFixed(2), r.temp_c,
+    r.base_v, r.offset_v, r.out_v, r.air_pump, r.valve1, r.valve2, r.mask, r.wifi || ''
   ].join(','));
   const blob = new Blob([[hdr, ...lines].join('\n')], { type: 'text/csv' });
   const a = document.createElement('a');
