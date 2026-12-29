@@ -90,11 +90,11 @@ a.back:hover { text-decoration: underline; }
     </div>
   </header>
 
-  <!-- Data Source & Filters -->
+  <!-- Filters & Controls -->
   <div class="card">
     <div class="row" style="margin-bottom:10px">
-      <input type="text" id="apiUrl" style="flex:1; min-width:260px" placeholder="Paste Google Apps Script Web App URL (https://script.google.com/macros/s/.../exec)">
-      <button onclick="saveAndLoad()">Load Data</button>
+      <button onclick="loadData()">Refresh</button>
+      <label class="row muted" style="cursor:pointer"><input type="checkbox" id="autoRefresh" onchange="toggleAutoRefresh()"> Auto-refresh (60s)</label>
       <label class="row muted" style="cursor:pointer"><input type="checkbox" id="eventsOnly" onchange="loadData()"> Events only</label>
     </div>
     <div class="row">
@@ -112,7 +112,7 @@ a.back:hover { text-decoration: underline; }
       <button class="sec" onclick="applyCustomRange()">Apply</button>
       <button class="sec" onclick="resetZoom()">Reset Zoom</button>
     </div>
-    <div class="muted" id="statusLine" style="margin-top:8px">Enter your Google Apps Script URL above to load stored history.</div>
+    <div class="muted" id="statusLine" style="margin-top:8px">Connecting to Google Sheets...</div>
   </div>
 
   <!-- Summary KPIs -->
@@ -160,12 +160,13 @@ a.back:hover { text-decoration: underline; }
 </div>
 
 <script>
-// OPTIONAL: Paste your deployed Google Apps Script Web App URL here so visitors never need to type it.
-const DEFAULT_API_URL = "";
+const API_URL = "https://script.google.com/macros/s/AKfycbwnqcwF_7Sf5Weo2C74U7XY8zXI-pyjv0GPMNUvlmhLaVgIrzsbmJDp8vaRPAHLG7K1cQ/exec";
 
 let allRows = [];
 let rangeDays = 30;
 let charts = [];
+let autoFallbackAllDone = false;
+let autoRefreshTimer = null;
 
 function getRowDate(r) {
   if (r.epoch_sec && r.epoch_sec > 1700000000) return new Date(r.epoch_sec * 1000);
@@ -178,10 +179,14 @@ function fmtLabel(d) {
          d.toLocaleTimeString(undefined, { hour:'2-digit', minute:'2-digit' });
 }
 
-function saveAndLoad() {
-  const u = document.getElementById('apiUrl').value.trim();
-  if (u) localStorage.setItem('wrx_api_url', u);
-  loadData();
+function toggleAutoRefresh() {
+  if (autoRefreshTimer) {
+    clearInterval(autoRefreshTimer);
+    autoRefreshTimer = null;
+  }
+  if (document.getElementById('autoRefresh').checked) {
+    autoRefreshTimer = setInterval(loadData, 60000);
+  }
 }
 
 function setRange(days) {
@@ -203,13 +208,7 @@ function resetZoom() {
 }
 
 async function loadData() {
-  const urlBase = document.getElementById('apiUrl').value.trim();
   const status = document.getElementById('statusLine');
-  if (!urlBase) {
-    status.textContent = 'Paste your Google Apps Script Web App URL above and click Load Data.';
-    return;
-  }
-
   const params = new URLSearchParams();
   params.set('limit', '8000');
   if (document.getElementById('eventsOnly').checked) params.set('eventsOnly', '1');
@@ -226,23 +225,74 @@ async function loadData() {
 
   status.textContent = 'Loading data from Google Sheets...';
   try {
-    const r = await fetch(urlBase + (urlBase.includes('?') ? '&' : '?') + params.toString());
-    const data = await r.json();
+    const r = await fetch(API_URL + '?' + params.toString(), { method: 'GET', redirect: 'follow' });
+    const rawText = await r.text();
+    let data;
+    try {
+      if (rawText.trimStart().startsWith('<')) {
+        throw new Error("Apps Script returned HTML instead of JSON — re-deploy Web App with 'Execute as: Me' and 'Who has access: Anyone'.");
+      }
+      data = JSON.parse(rawText);
+    } catch (parseErr) {
+      if (parseErr.message.includes('Apps Script returned HTML')) throw parseErr;
+      throw new Error('Unexpected response from Apps Script: ' + parseErr.message);
+    }
     if (!data.ok) throw new Error(data.error || 'Backend error');
-    allRows = data.rows || [];
+
+    const total = Number(data.total || 0);
+    allRows = Array.isArray(data.rows) ? data.rows : [];
+
+    // Auto-switch from default 30D to ALL once if sheet has older/unsynced-clock rows
+    if (rangeDays > 0 && allRows.length === 0 && total > 0 && !autoFallbackAllDone) {
+      autoFallbackAllDone = true;
+      setRange(0);
+      return;
+    }
+
     document.getElementById('kCount').textContent = allRows.length.toLocaleString();
-    document.getElementById('kTotal').textContent = `Total in sheet: ${(data.total || 0).toLocaleString()}`;
-    status.textContent = `Loaded ${allRows.length.toLocaleString()} rows • Last updated ${new Date().toLocaleTimeString()}`;
+    document.getElementById('kTotal').textContent = `Total in sheet: ${total.toLocaleString()}`;
+    if (total === 0) {
+      status.textContent = 'Connected to Google Sheets — 0 rows logged yet. Once your ESP32 syncs, data will appear here.';
+    } else {
+      status.textContent = `Loaded ${allRows.length.toLocaleString()} rows • Last updated ${new Date().toLocaleTimeString()}`;
+    }
     updateKpis();
     renderCharts();
     renderTable();
   } catch (err) {
-    status.textContent = 'Error loading data: ' + err.message;
+    status.innerHTML = '';
+    const msg = document.createElement('span');
+    msg.textContent = 'Error loading data: ' + err.message + ' ';
+    const link = document.createElement('a');
+    link.href = API_URL;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.className = 'back';
+    link.textContent = 'Test API URL in new tab';
+    status.appendChild(msg);
+    status.appendChild(link);
   }
 }
 
 function updateKpis() {
-  if (!allRows.length) return;
+  const kBaroAvg = document.getElementById('kBaroAvg');
+  const kBaroMinMax = document.getElementById('kBaroMinMax');
+  const kOutAvg = document.getElementById('kOutAvg');
+  const kOutMinMax = document.getElementById('kOutMinMax');
+  const kPumpCnt = document.getElementById('kPumpCnt');
+  const kV1Cnt = document.getElementById('kV1Cnt');
+  const kV2Cnt = document.getElementById('kV2Cnt');
+
+  if (!allRows.length) {
+    kBaroAvg.textContent = '--';
+    kBaroMinMax.textContent = '--';
+    kOutAvg.textContent = '--';
+    kOutMinMax.textContent = '--';
+    kPumpCnt.textContent = '0';
+    kV1Cnt.textContent = '0';
+    kV2Cnt.textContent = '0';
+    return;
+  }
   let bMin = 1e9, bMax = -1e9, bSum = 0;
   let vMin = 1e9, vMax = -1e9, vSum = 0;
   let pumpOn = 0, v1On = 0, v2On = 0;
@@ -403,9 +453,7 @@ function exportCsv() {
   a.click();
 }
 
-const initialUrl = DEFAULT_API_URL || localStorage.getItem('wrx_api_url') || '';
-document.getElementById('apiUrl').value = initialUrl;
-if (initialUrl) loadData();
+loadData();
 </script>
 </body>
 </html>
